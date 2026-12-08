@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>Paymos.Nop.Core</AssemblyName>
+    <RootNamespace>Paymos.Nop.Core</RootNamespace>
+    <Version>1.0.0</Version>
+    <Authors>Paymos Labs</Authors>
+    <Company>Paymos Labs</Company>
+    <Product>Paymos Payment Plugin Core for nopCommerce</Product>
+    <Description>Standalone Paymos Merchant API v1 client, canonical HMAC-SHA256 request signing, webhook verification, anti-SSRF validation, and order state mapping for nopCommerce 4.80.</Description>
+    <PackageProjectUrl>https://paymos.io/docs</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Paymos-labs/nopcommerce-paymos</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+</Project>

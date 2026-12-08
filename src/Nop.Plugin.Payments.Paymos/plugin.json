@@ -1,0 +1,11 @@
+{
+  "Group": "Payment methods",
+  "FriendlyName": "Paymos Crypto Payments (USDT, USDC, USD1, DAI, XAUT)",
+  "SystemName": "Payments.Paymos",
+  "Version": "1.0.0",
+  "SupportedVersions": [ "4.80" ],
+  "Author": "Paymos Labs",
+  "DisplayOrder": 1,
+  "FileName": "Nop.Plugin.Payments.Paymos.dll",
+  "Description": "Accept USDT, USDC, USD1, DAI stablecoins and gold-backed XAUT across 13 networks via Paymos hosted checkout."
+}

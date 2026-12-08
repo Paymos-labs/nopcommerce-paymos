@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <NopCommerceDir Condition="'$(NopCommerceDir)' == ''">..\..</NopCommerceDir>
+    <PaymosCoreProject Condition="'$(PaymosCoreProject)' == ''">..\Paymos.Nop.Core\Paymos.Nop.Core.csproj</PaymosCoreProject>
+    <Copyright>Copyright © Paymos Labs</Copyright>
+    <Company>Paymos Labs</Company>
+    <Authors>Paymos Labs</Authors>
+    <Version>1.0.0</Version>
+    <PackageProjectUrl>https://paymos.io/docs</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Paymos-labs/nopcommerce-paymos</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <OutputPath Condition="'$(OutputPath)' == ''">$(NopCommerceDir)\Presentation\Nop.Web\Plugins\Payments.Paymos</OutputPath>
+    <OutDir>$(OutputPath)</OutDir>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="logo.jpg" />
+    <None Remove="plugin.json" />
+    <None Remove="Views\Configure.cshtml" />
+    <None Remove="Views\PaymentInfo.cshtml" />
+    <None Remove="Views\_ViewImports.cshtml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="logo.jpg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="plugin.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Views\Configure.cshtml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Views\PaymentInfo.cshtml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Views\_ViewImports.cshtml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(NopCommerceDir)\Presentation\Nop.Web\Nop.Web.csproj" />
+    <ProjectReference Include="$(PaymosCoreProject)" />
+    <ClearPluginAssemblies Include="$(NopCommerceDir)\Build\ClearPluginAssemblies.proj" Condition="Exists('$(NopCommerceDir)\Build\ClearPluginAssemblies.proj')" />
+  </ItemGroup>
+
+  <!-- Delete duplicate host libraries from plugin output folder after Build -->
+  <Target Name="NopTarget" AfterTargets="Build" Condition="Exists('$(NopCommerceDir)\Build\ClearPluginAssemblies.proj') and '$(SkipNopClear)' != 'true'">
+    <MSBuild Projects="@(ClearPluginAssemblies)" Properties="Configuration=$(Configuration);PluginPath=$(MSBuildProjectDirectory)\$(OutDir)" Targets="NopClear" />
+  </Target>
+
+</Project>

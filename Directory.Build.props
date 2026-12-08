@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- Isolate standalone plugin repository from any parent monorepo Directory.Packages.props / Directory.Build.props -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

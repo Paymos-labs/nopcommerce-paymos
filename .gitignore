@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+*.user
+*.suo
+*.cache
+*.pdb
+*.log
+.vs/
+.idea/
+TestResults/

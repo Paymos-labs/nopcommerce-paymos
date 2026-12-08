@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    name: Core Unit & Conformance Tests (.NET 8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore & Test Paymos.Nop.Core
+        run: dotnet test tests/Paymos.Nop.Tests/Paymos.Nop.Tests.csproj --configuration Release --verbosity normal
+
+  nopcommerce-480-build:
+    name: Real nopCommerce 4.80 Build & Marketplace Package
+    runs-on: ubuntu-latest
+    needs: core-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8 & .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      - name: Resolve latest release-4.80.* tag
+        id: nop_tag
+        run: |
+          TAG=$(git ls-remote --tags --refs https://github.com/nopSolutions/nopCommerce.git 'refs/tags/release-4.80.*' \
+            | awk -F/ '{print $NF}' \
+            | grep -E '^release-4\.80\.[0-9]+$' \
+            | sort -V \
+            | tail -n 1)
+          echo "Resolved nopCommerce tag: ${TAG}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Shallow-clone nopCommerce 4.80
+        run: |
+          git clone --depth 1 --branch "${{ steps.nop_tag.outputs.tag }}" \
+            https://github.com/nopSolutions/nopCommerce.git /tmp/nopCommerce
+
+      - name: Build plugin against nopCommerce 4.80 & package Marketplace ZIP
+        run: |
+          chmod +x scripts/package-marketplace.sh
+          ./scripts/package-marketplace.sh /tmp/nopCommerce dist/paymos-nopcommerce-4.80.zip
+
+      - name: Upload verified nopCommerce 4.80 Marketplace ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: paymos-nopcommerce-4.80
+          path: dist/paymos-nopcommerce-4.80.zip
+          if-no-files-found: error

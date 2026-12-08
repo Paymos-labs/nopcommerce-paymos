@@ -1,0 +1,126 @@
+@model ConfigurationModel
+@{
+    Layout = "_ConfigurePlugin";
+}
+@using Nop.Plugin.Payments.Paymos.Models
+
+@await Component.InvokeAsync(typeof(StoreScopeConfigurationViewComponent))
+
+<form asp-controller="Paymos" asp-action="Configure" method="post">
+    <div class="cards-group">
+        <div class="card card-default">
+            <div class="card-body">
+                <p>
+                    Accept USDT, USDC, USD1, DAI stablecoins and gold-backed XAUT across 13 mainnet networks via Paymos hosted checkout.
+                    Read the <a href="https://paymos.io/docs" target="_blank" rel="noopener noreferrer">Paymos integration documentation</a>
+                    for setup details.
+                </p>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="WebhookUrl" />
+                    </div>
+                    <div class="col-md-9">
+                        <input type="text" class="form-control" value="@Model.WebhookUrl" readonly="readonly" />
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="ProjectId_OverrideForStore" asp-input="ProjectId" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="ProjectId" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ProjectId" />
+                        <span asp-validation-for="ProjectId"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="ApiKey_OverrideForStore" asp-input="ApiKey" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="ApiKey" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ApiKey" />
+                        <span asp-validation-for="ApiKey"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="ApiSecret_OverrideForStore" asp-input="ApiSecret" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="ApiSecret" />
+                    </div>
+                    <div class="col-md-9">
+                        <input asp-for="ApiSecret" type="password" autocomplete="new-password" class="form-control"
+                               placeholder="@(Model.HasApiSecret ? "Saved (leave blank to keep existing secret)" : "Enter Paymos API secret")" />
+                        <span asp-validation-for="ApiSecret"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="WebhookSecret_OverrideForStore" asp-input="WebhookSecret" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="WebhookSecret" />
+                    </div>
+                    <div class="col-md-9">
+                        <input asp-for="WebhookSecret" type="password" autocomplete="new-password" class="form-control"
+                               placeholder="@(Model.HasWebhookSecret ? "Saved (leave blank to keep existing secret)" : "Enter Paymos webhook secret (whsec_...)")" />
+                        <span asp-validation-for="WebhookSecret"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="BaseUrl_OverrideForStore" asp-input="BaseUrl" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="BaseUrl" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="BaseUrl" />
+                        <span asp-validation-for="BaseUrl"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="WebhookToleranceSeconds_OverrideForStore" asp-input="WebhookToleranceSeconds" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="WebhookToleranceSeconds" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="WebhookToleranceSeconds" />
+                        <span asp-validation-for="WebhookToleranceSeconds"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="AdditionalFee_OverrideForStore" asp-input="AdditionalFee" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="AdditionalFee" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="AdditionalFee" />
+                        <span asp-validation-for="AdditionalFee"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="AdditionalFeePercentage_OverrideForStore" asp-input="AdditionalFeePercentage" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="AdditionalFeePercentage" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="AdditionalFeePercentage" />
+                        <span asp-validation-for="AdditionalFeePercentage"></span>
+                    </div>
+                </div>
+
+                <div class="form-group row">
+                    <div class="col-md-9 offset-md-3">
+                        <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</form>
