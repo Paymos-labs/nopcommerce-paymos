@@ -6,8 +6,10 @@ namespace Paymos.Nop.Core;
 public static class PaymosConstants
 {
     public const string DefaultBaseUrl = "https://api.paymos.io";
+    public const string ErrorDocsBaseUrl = "https://paymos.io/docs/errors/codes";
+    public const string ProblemJsonMediaType = "application/problem+json";
     public const string PluginSystemName = "Payments.Paymos";
-    public const string PluginVersion = "1.0.0";
+    public const string PluginVersion = "1.0.1";
     public const string UserAgent = "paymos-nopcommerce/" + PluginVersion;
 
     public const string TimestampHeaderName = "X-Request-Timestamp";

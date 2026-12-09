@@ -76,18 +76,7 @@ public class PaymosWebhookController : Controller
     public async Task<IActionResult> WebhookHandler(CancellationToken cancellationToken)
     {
         if (Request.ContentLength is { } contentLength && contentLength > PaymosConstants.MaxWebhookBodyBytes)
-            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "payload_too_large" });
-
-        var currentStore = await _storeContext.GetCurrentStoreAsync();
-        var settings = await _settingService.LoadSettingAsync<PaymosPaymentSettings>(currentStore?.Id ?? 0);
-
-        if (string.IsNullOrWhiteSpace(settings.WebhookSecret)
-            || settings.WebhookToleranceSeconds < 0
-            || settings.WebhookToleranceSeconds > PaymosConstants.MaxWebhookToleranceSeconds)
-        {
-            await _logger.ErrorAsync("Paymos webhook received but webhook secret or tolerance is not configured.");
-            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "webhook_not_configured" });
-        }
+            return ProblemResult(StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "Webhook payload exceeds the maximum allowed size.", "payload_too_large");
 
         byte[] rawBody;
         try
@@ -96,7 +85,7 @@ public class PaymosWebhookController : Controller
         }
         catch (PayloadTooLargeException)
         {
-            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "payload_too_large" });
+            return ProblemResult(StatusCodes.Status413PayloadTooLarge, "Payload Too Large", "Webhook payload exceeds the maximum allowed size.", "payload_too_large");
         }
 
         // M3: Accept ONLY a single canonical X-Webhook-Signature header; reject missing or duplicate headers.
@@ -104,7 +93,19 @@ public class PaymosWebhookController : Controller
             || sigValues.Count != 1)
         {
             await _logger.WarningAsync("Paymos webhook rejected: missing or duplicate X-Webhook-Signature header.");
-            return Unauthorized(new { error = "invalid_signature" });
+            return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
+        }
+
+        var currentStore = await _storeContext.GetCurrentStoreAsync();
+        var settings = await _settingService.LoadSettingAsync<PaymosPaymentSettings>(currentStore?.Id ?? 0);
+
+        if (string.IsNullOrWhiteSpace(settings.WebhookSecret)
+            || PaymosValidation.ContainsNullOrControl(settings.WebhookSecret)
+            || settings.WebhookToleranceSeconds < 0
+            || settings.WebhookToleranceSeconds > PaymosConstants.MaxWebhookToleranceSeconds)
+        {
+            await _logger.ErrorAsync("Paymos webhook received but webhook secret or tolerance is not configured.");
+            return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
         }
 
         var signatureHeader = sigValues[0];
@@ -118,17 +119,17 @@ public class PaymosWebhookController : Controller
         catch (PaymosWebhookSignatureException ex)
         {
             await _logger.WarningAsync($"Paymos webhook signature rejected: {ex.Message}");
-            return Unauthorized(new { error = "invalid_signature" });
+            return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
         }
         catch (PaymosWebhookTimestampException ex)
         {
             await _logger.WarningAsync($"Paymos webhook timestamp rejected: {ex.Message}");
-            return Unauthorized(new { error = "invalid_timestamp" });
+            return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
         }
         catch (PaymosWebhookPayloadException ex)
         {
             await _logger.WarningAsync($"Paymos webhook payload rejected: {ex.Message}");
-            return BadRequest(new { error = "invalid_payload" });
+            return ProblemResult(StatusCodes.Status400BadRequest, "Bad Request", "Invalid Paymos webhook payload.", "invalid_payload");
         }
 
         var eventType = webhookEvent.EventType.Trim().ToLowerInvariant();
@@ -145,7 +146,7 @@ public class PaymosWebhookController : Controller
             if (isNopOrderFormat)
             {
                 await _logger.WarningAsync($"Paymos webhook {webhookEvent.EventId} ({webhookEvent.EventType}) arrived before matching nopCommerce order was available; returning 409 for retry.");
-                return Conflict(new { error = "order_not_ready" });
+                return ProblemResult(StatusCodes.Status409Conflict, "Conflict", "Matching order is not yet ready; retry later.", "order_not_ready");
             }
 
             await _logger.InformationAsync($"Paymos webhook {webhookEvent.EventId} ({webhookEvent.EventType}) did not match any nopCommerce order.");
@@ -164,11 +165,12 @@ public class PaymosWebhookController : Controller
             : await _settingService.LoadSettingAsync<PaymosPaymentSettings>(order.StoreId);
 
         if (string.IsNullOrWhiteSpace(orderStoreSettings.WebhookSecret)
+            || PaymosValidation.ContainsNullOrControl(orderStoreSettings.WebhookSecret)
             || orderStoreSettings.WebhookToleranceSeconds < 0
             || orderStoreSettings.WebhookToleranceSeconds > PaymosConstants.MaxWebhookToleranceSeconds)
         {
             await _logger.ErrorAsync($"Paymos webhook secret or tolerance is invalid for order #{order.Id} store {order.StoreId}.");
-            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "webhook_not_configured" });
+            return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
         }
 
         if (!string.Equals(orderStoreSettings.WebhookSecret.Trim(), settings.WebhookSecret.Trim(), StringComparison.Ordinal)
@@ -180,7 +182,7 @@ public class PaymosWebhookController : Controller
             if (!orderStoreVerifier.Verify(signatureHeader, rawBody))
             {
                 await _logger.WarningAsync($"Paymos webhook signature/timestamp rejected under store {order.StoreId} policy for order #{order.Id}.");
-                return Unauthorized(new { error = "invalid_signature" });
+                return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
             }
         }
 
@@ -192,7 +194,7 @@ public class PaymosWebhookController : Controller
             var freshOrder = await _orderService.GetOrderByIdAsync(order.Id);
             if (freshOrder is null)
             {
-                lockedResult = Conflict(new { error = "order_not_ready" });
+                lockedResult = ProblemResult(StatusCodes.Status409Conflict, "Conflict", "Matching order is not yet ready; retry later.", "order_not_ready");
                 return;
             }
 
@@ -210,7 +212,7 @@ public class PaymosWebhookController : Controller
             {
                 // H1: Invoice binding not yet saved on order; ask Paymos to retry.
                 await _logger.WarningAsync($"Paymos webhook {webhookEvent.EventId} arrived before OrderInvoiceIdAttribute was saved on order #{freshOrder.Id}; returning 409.");
-                lockedResult = Conflict(new { error = "invoice_binding_pending" });
+                lockedResult = ProblemResult(StatusCodes.Status409Conflict, "Conflict", "Order invoice binding is not yet saved; retry later.", "invoice_binding_pending");
                 return;
             }
 
@@ -227,10 +229,8 @@ public class PaymosWebhookController : Controller
                 }
                 catch (Exception ex)
                 {
-                    await _logger.ErrorAsync(
-                        $"Paymos API client configuration is invalid for store {order.StoreId} while verifying event {webhookEvent.EventId}: {ex.Message}",
-                        ex);
-                    lockedResult = StatusCode(StatusCodes.Status500InternalServerError, new { error = "client_not_configured" });
+                    await _logger.ErrorAsync($"Paymos API client configuration is invalid for store {order.StoreId} while verifying event {webhookEvent.EventId}: {ex.Message}", ex);
+                    lockedResult = ProblemResult(StatusCodes.Status500InternalServerError, "Internal Server Error", "Paymos API client is not configured for this store.", "client_not_configured");
                     return;
                 }
 
@@ -249,10 +249,8 @@ public class PaymosWebhookController : Controller
                     }
                     catch (Exception ex) when (ex is PaymosException or HttpRequestException or OperationCanceledException)
                     {
-                        await _logger.ErrorAsync(
-                            $"Paymos reverse verification temporarily failed for order #{freshOrder.Id} event {webhookEvent.EventId}: {ex.Message}",
-                            ex);
-                        lockedResult = StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "reverse_verification_unavailable" });
+                        await _logger.ErrorAsync($"Paymos reverse verification temporarily failed for order #{freshOrder.Id} event {webhookEvent.EventId}: {ex.Message}", ex);
+                        lockedResult = ProblemResult(StatusCodes.Status503ServiceUnavailable, "Service Unavailable", "Paymos verification is temporarily unavailable; retry later.", "reverse_verification_unavailable");
                         return;
                     }
                 }
@@ -287,10 +285,33 @@ public class PaymosWebhookController : Controller
         if (!acquired)
         {
             await _logger.InformationAsync($"Paymos webhook {webhookEvent.EventId} deferred: order #{order.Id} lock busy.");
-            return Conflict(new { error = "order_busy" });
+            return ProblemResult(StatusCodes.Status409Conflict, "Conflict", "Order is currently being processed; retry later.", "order_busy");
         }
 
         return lockedResult ?? Ok(new { received = true });
+    }
+
+    private IActionResult ProblemResult(int statusCode, string title, string detail, string code)
+    {
+        if (HttpContext?.Response is { } response)
+        {
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+            response.Headers["Cache-Control"] = "no-store";
+        }
+
+        var result = new ObjectResult(new
+        {
+            type = $"{PaymosConstants.ErrorDocsBaseUrl}#{code}",
+            title,
+            status = statusCode,
+            detail,
+            code,
+        })
+        {
+            StatusCode = statusCode,
+        };
+        result.ContentTypes.Add(PaymosConstants.ProblemJsonMediaType);
+        return result;
     }
 
     private async Task<(Order? Order, bool IsNopOrderFormat)> ResolveOrderAsync(PaymosWebhookEvent webhookEvent)

@@ -17,6 +17,13 @@ public sealed class WebhookVerifierTests
         Assert.NotEqual("X-Paymos-Signature", PaymosConstants.WebhookSignatureHeaderName); // never accept legacy header
     }
 
+    [Fact]
+    public void ProblemDetailsConstants_MatchPaymosCoreRfc9457Contract()
+    {
+        Assert.Equal("https://paymos.io/docs/errors/codes", PaymosConstants.ErrorDocsBaseUrl);
+        Assert.Equal("application/problem+json", PaymosConstants.ProblemJsonMediaType);
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(86401)]

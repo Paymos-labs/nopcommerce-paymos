@@ -2,6 +2,11 @@
 
 All notable changes to the Paymos Payment Plugin for nopCommerce are documented in this file.
 
+## [1.0.1] - 2026-12-09
+
+### Changed
+- Aligned webhook RFC 9457 Problem Details `type` URIs with Paymos Core (`https://paymos.io/docs/errors/codes#<code>`), added static safe `detail` messages, and returned `Content-Type: application/problem+json` with `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added
