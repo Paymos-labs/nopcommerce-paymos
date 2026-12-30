@@ -99,8 +99,6 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
         }
 
         var currencyCode = primaryCurrency.CurrencyCode.Trim().ToUpperInvariant();
-        var formattedAmount = PaymosValidation.FormatCurrencyAmount(order.OrderTotal, currencyCode);
-        var expectedAmount = PaymosValidation.RoundCurrencyAmount(order.OrderTotal, currencyCode);
         var expectedProjectId = settings.ProjectId.Trim();
         var expectedIsTest = PaymosValidation.IsTestApiKey(settings.ApiKey);
 
@@ -108,7 +106,8 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
         var lockKey = PaymosDefaults.OrderLockPrefix + order.Id;
         var acquired = await _locker.PerformActionWithLockAsync(lockKey, OrderLockExpiration, async () =>
         {
-            var freshOrder = await _orderService.GetOrderByIdAsync(order.Id) ?? order;
+            // GetOrderByIdAsync would return the copy this request loaded before it got the lock.
+            var freshOrder = await _orderService.GetOrderByGuidAsync(order.OrderGuid) ?? order;
 
             // MEDIUM-2: Refuse minting or redirecting checkout for an already-cancelled order.
             if (freshOrder.OrderStatus == OrderStatus.Cancelled)
@@ -117,6 +116,10 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
                 redirectUrl = $"{_webHelper.GetStoreLocation()}orderdetails/{freshOrder.Id}";
                 return;
             }
+
+            // D8-01: Recompute expected and formatted amounts from freshOrder.OrderTotal inside the lock.
+            var formattedAmount = PaymosValidation.FormatCurrencyAmount(freshOrder.OrderTotal, currencyCode);
+            var expectedAmount = PaymosValidation.RoundCurrencyAmount(freshOrder.OrderTotal, currencyCode);
 
             using var client = _clientFactory.CreateClient(settings);
 
@@ -225,9 +228,15 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
         if (!acquired)
             throw new NopException("Payment initialization is already in progress for this order. Please retry shortly.");
 
+        // The nopCommerce locker swallows OperationCanceledException, which is how a request to Paymos times out.
+        if (redirectUrl is null)
+        {
+            await _logger.ErrorAsync($"Paymos did not respond in time while starting the payment for order #{order.Id}.");
+            throw new NopException("Paymos did not respond in time. Please retry the payment.");
+        }
+
         var httpContext = _httpContextAccessor.HttpContext;
-        if (httpContext is not null && !string.IsNullOrWhiteSpace(redirectUrl))
-            httpContext.Response.Redirect(redirectUrl);
+        httpContext?.Response.Redirect(redirectUrl);
     }
 
     public async Task<bool> HidePaymentMethodAsync(IList<ShoppingCartItem> cart)
@@ -273,7 +282,7 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
         var lockKey = PaymosDefaults.OrderLockPrefix + order.Id;
         var acquired = await _locker.PerformActionWithLockAsync(lockKey, OrderLockExpiration, async () =>
         {
-            var freshOrder = await _orderService.GetOrderByIdAsync(order.Id) ?? order;
+            var freshOrder = await _orderService.GetOrderByGuidAsync(order.OrderGuid) ?? order;
             var invoiceId = await _genericAttributeService.GetAttributeAsync<string>(freshOrder, PaymosDefaults.OrderInvoiceIdAttribute);
             if (string.IsNullOrWhiteSpace(invoiceId))
                 invoiceId = !string.IsNullOrWhiteSpace(freshOrder.AuthorizationTransactionId)

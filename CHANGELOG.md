@@ -2,6 +2,17 @@
 
 All notable changes to the Paymos Payment Plugin for nopCommerce are documented in this file.
 
+## [Unreleased]
+
+## [1.0.2] - 2026-12-30
+
+- fix(plugins,sdks): harden webhook env parity, retry storms, SSRF, redirects & release scripts (Waves 3-10)
+
+### Fixed
+- An order paid by the webhook while the customer was reopening the payment page is no longer marked as paid a second time.
+- When Paymos does not respond in time, the customer now sees an error and can retry instead of staying on the page without a redirect.
+- An interrupted webhook is now answered with `503`, so Paymos delivers it again. Before, it was acknowledged and lost.
+
 ## [1.0.1] - 2026-12-09
 
 ### Changed

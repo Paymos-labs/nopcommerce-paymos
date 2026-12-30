@@ -210,11 +210,20 @@ public class PaymosController : BasePaymentController
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(model.WebhookSecret))
+        var effectiveWebhookSecret = storeScope > 0 && !model.WebhookSecret_OverrideForStore
+            ? (defaultSettings.WebhookSecret?.Trim() ?? string.Empty)
+            : (string.IsNullOrWhiteSpace(model.WebhookSecret)
+                ? (settings.WebhookSecret?.Trim() ?? string.Empty)
+                : model.WebhookSecret.Trim());
+
+        if (!string.IsNullOrWhiteSpace(model.WebhookSecret)
+            || (!string.IsNullOrEmpty(effectiveApiKey) && !string.IsNullOrEmpty(effectiveWebhookSecret)))
         {
             try
             {
-                PaymosValidation.ValidateWebhookSecretFormat(model.WebhookSecret.Trim());
+                PaymosValidation.ValidateWebhookSecretFormat(
+                    effectiveWebhookSecret,
+                    string.IsNullOrEmpty(effectiveApiKey) ? null : effectiveApiKey);
             }
             catch (ArgumentException ex)
             {

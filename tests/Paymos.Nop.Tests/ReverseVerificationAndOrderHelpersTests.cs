@@ -189,6 +189,52 @@ public sealed class ReverseVerificationAndOrderHelpersTests
     }
 
     [Fact]
+    public async Task D8_01_UpdatedLiveOrderTotal_FlagsManualReviewAndRejectsStaleInvoiceSettlement()
+    {
+        // Order originally minted a $10 invoice, then live order.OrderTotal was updated to $500.
+        var updatedOrderSnapshot = new PaymosOrderSnapshot
+        {
+            OrderId = 42,
+            CurrentPaymentStatus = PaymosNopPaymentStatus.Pending,
+            ExpectedAmount = 500.00m,
+            ExpectedCurrency = "USD",
+            ExpectedInvoiceId = "inv_stale_10",
+            ExpectedExternalOrderId = PaymosOrderHelpers.BuildExternalOrderId(OrderGuid),
+            ExpectedProjectId = "prj_42",
+            ExpectedIsTest = false,
+        };
+
+        var stalePaidEvt = BuildEvent("invoice.paid", """
+            {
+              "invoice_id": "inv_stale_10",
+              "project_id": "prj_42",
+              "is_test": false,
+              "order": { "external_id": "nop-11111111111111111111111111111111", "amount": "10.00", "currency": "USD" }
+            }
+            """);
+
+        var transition = PaymosOrderStateMapper.Evaluate(stalePaidEvt, updatedOrderSnapshot);
+        Assert.Equal(PaymosOrderTransitionAction.FlagManualReview, transition.Action);
+        Assert.Contains("Amount mismatch", transition.Note, StringComparison.OrdinalIgnoreCase);
+
+        // Even if reverse-verifier runs with a forged MarkPaid transition against a $10 live invoice, it MUST reject.
+        var handler = new StaticResponseHandler();
+        handler.Enqueue(HttpStatusCode.OK, """
+            {"invoice_id":"inv_stale_10","project_id":"prj_42","status":"paid","is_final":true,"is_test":false,"payment_url":"https://checkout.paymos.io/i/inv_stale_10","order":{"external_id":"nop-11111111111111111111111111111111","amount":"10.00","currency":"USD"},"created_at":1700000000,"updated_at":1700000001}
+            """);
+        using var client = CreateClient(handler);
+        var forcedPaidTransition = new PaymosOrderTransitionResult
+        {
+            Action = PaymosOrderTransitionAction.MarkPaid,
+            InvoiceId = "inv_stale_10",
+            Note = "forced",
+        };
+        var rv = await PaymosReverseVerifier.VerifyAsync(client, stalePaidEvt, updatedOrderSnapshot, forcedPaidTransition, OrderGuid);
+        Assert.False(rv.Verified);
+        Assert.Contains("amount", rv.MismatchReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void GenerationalOrderAndRefundIdsAndBoundedLists_RoundTripDeterministically()
     {
         var order0 = PaymosOrderHelpers.BuildExternalOrderId(OrderGuid, 0);

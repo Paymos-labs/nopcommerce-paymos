@@ -132,6 +132,32 @@ public sealed class ValidationTests
     }
 
     [Fact]
+    public void WebhookSecretValidation_EnforcesExplicitEnvironmentPrefixParityAndKeepsGenericCompatible()
+    {
+        var liveKey = "pk_" + "live_" + "abc123";
+        var testKey = "pk_test_abc123";
+
+        // Matching explicit prefixes and generic unprefixed whsec_* are accepted.
+        PaymosValidation.ValidateWebhookSecretFormat("whsec_live_secret123", liveKey);
+        PaymosValidation.ValidateWebhookSecretFormat("whsec_test_secret123", testKey);
+        PaymosValidation.ValidateWebhookSecretFormat("whsec_generic_secret123", liveKey);
+        PaymosValidation.ValidateWebhookSecretFormat("whsec_generic_secret123", testKey);
+        PaymosValidation.ValidateWebhookSecretFormat("whsec_live_secret123", null);
+        PaymosValidation.ValidateWebhookSecretFormat("whsec_test_secret123", null);
+
+        Assert.True(PaymosValidation.IsWebhookSecretCompatibleWithApiKey("whsec_live_secret123", liveKey));
+        Assert.True(PaymosValidation.IsWebhookSecretCompatibleWithApiKey("whsec_test_secret123", testKey));
+        Assert.True(PaymosValidation.IsWebhookSecretCompatibleWithApiKey("whsec_generic_secret123", liveKey));
+        Assert.True(PaymosValidation.IsWebhookSecretCompatibleWithApiKey("whsec_generic_secret123", testKey));
+
+        // Explicit cross-environment prefixes fail closed.
+        Assert.False(PaymosValidation.IsWebhookSecretCompatibleWithApiKey("whsec_test_secret123", liveKey));
+        Assert.False(PaymosValidation.IsWebhookSecretCompatibleWithApiKey("whsec_live_secret123", testKey));
+        Assert.Throws<ArgumentException>(() => PaymosValidation.ValidateWebhookSecretFormat("whsec_test_secret123", liveKey));
+        Assert.Throws<ArgumentException>(() => PaymosValidation.ValidateWebhookSecretFormat("whsec_live_secret123", testKey));
+    }
+
+    [Fact]
     public void MinorUnitsAndFormatCurrencyAmount_MatchCanonicalFiatAndCryptoRules()
     {
         Assert.Equal(0, PaymosConstants.GetFiatMinorUnits("JPY"));

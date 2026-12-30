@@ -200,13 +200,51 @@ public static partial class PaymosValidation
         }
     }
 
-    public static void ValidateWebhookSecretFormat(string? webhookSecret)
+    /// <summary>
+    /// Validates a Paymos webhook signing secret (whsec_...) and enforces explicit whsec_live_/whsec_test_
+    /// environment prefix parity when paired with an API key (keeping generic unprefixed whsec_* accepted).
+    /// </summary>
+    public static void ValidateWebhookSecretFormat(string? webhookSecret, string? pairedApiKey = null)
     {
         if (string.IsNullOrWhiteSpace(webhookSecret) || ContainsNullOrControl(webhookSecret))
             throw new ArgumentException("Webhook secret cannot be empty or contain control characters.", nameof(webhookSecret));
 
         if (!webhookSecret.StartsWith("whsec_", StringComparison.Ordinal))
             throw new ArgumentException("Webhook secret must begin with 'whsec_'.", nameof(webhookSecret));
+
+        if (!string.IsNullOrWhiteSpace(pairedApiKey) && !IsWebhookSecretCompatibleWithApiKey(webhookSecret, pairedApiKey))
+        {
+            throw new ArgumentException(
+                "API key and webhook secret environments do not match (pk_live_ cannot use whsec_test_; pk_test_ cannot use whsec_live_).",
+                nameof(webhookSecret));
+        }
+    }
+
+    /// <summary>
+    /// Returns true when the webhook secret has no explicit environment prefix (generic whsec_*)
+    /// or when its explicit whsec_live_/whsec_test_ prefix matches the paired API key's pk_live_/pk_test_ prefix.
+    /// </summary>
+    public static bool IsWebhookSecretCompatibleWithApiKey(string? webhookSecret, string? apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(webhookSecret) || string.IsNullOrWhiteSpace(apiKey))
+            return true;
+
+        var trimmedSecret = webhookSecret.Trim();
+        var trimmedKey = apiKey.Trim();
+
+        var isLiveSecret = trimmedSecret.StartsWith("whsec_live_", StringComparison.Ordinal);
+        var isTestSecret = trimmedSecret.StartsWith("whsec_test_", StringComparison.Ordinal);
+        if (!isLiveSecret && !isTestSecret)
+            return true;
+
+        var isLiveKey = trimmedKey.StartsWith("pk_live_", StringComparison.Ordinal);
+        var isTestKey = trimmedKey.StartsWith("pk_test_", StringComparison.Ordinal);
+        if (isLiveKey && isTestSecret)
+            return false;
+        if (isTestKey && isLiveSecret)
+            return false;
+
+        return true;
     }
 
     public static void ValidateProjectIdFormat(string? projectId)

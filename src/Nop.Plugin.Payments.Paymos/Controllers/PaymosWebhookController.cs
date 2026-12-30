@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -101,10 +101,11 @@ public class PaymosWebhookController : Controller
 
         if (string.IsNullOrWhiteSpace(settings.WebhookSecret)
             || PaymosValidation.ContainsNullOrControl(settings.WebhookSecret)
+            || !PaymosValidation.IsWebhookSecretCompatibleWithApiKey(settings.WebhookSecret, settings.ApiKey)
             || settings.WebhookToleranceSeconds < 0
             || settings.WebhookToleranceSeconds > PaymosConstants.MaxWebhookToleranceSeconds)
         {
-            await _logger.ErrorAsync("Paymos webhook received but webhook secret or tolerance is not configured.");
+            await _logger.ErrorAsync("Paymos webhook received but webhook secret or tolerance is not configured or mismatches API key environment.");
             return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
         }
 
@@ -166,10 +167,11 @@ public class PaymosWebhookController : Controller
 
         if (string.IsNullOrWhiteSpace(orderStoreSettings.WebhookSecret)
             || PaymosValidation.ContainsNullOrControl(orderStoreSettings.WebhookSecret)
+            || !PaymosValidation.IsWebhookSecretCompatibleWithApiKey(orderStoreSettings.WebhookSecret, orderStoreSettings.ApiKey)
             || orderStoreSettings.WebhookToleranceSeconds < 0
             || orderStoreSettings.WebhookToleranceSeconds > PaymosConstants.MaxWebhookToleranceSeconds)
         {
-            await _logger.ErrorAsync($"Paymos webhook secret or tolerance is invalid for order #{order.Id} store {order.StoreId}.");
+            await _logger.ErrorAsync($"Paymos webhook secret or tolerance is invalid or mismatches API key environment for order #{order.Id} store {order.StoreId}.");
             return ProblemResult(StatusCodes.Status401Unauthorized, "Unauthorized", "Invalid Paymos webhook signature.", "invalid_signature");
         }
 
@@ -191,7 +193,8 @@ public class PaymosWebhookController : Controller
         var lockKey = PaymosDefaults.OrderLockPrefix + order.Id;
         var acquired = await _locker.PerformActionWithLockAsync(lockKey, OrderLockExpiration, async () =>
         {
-            var freshOrder = await _orderService.GetOrderByIdAsync(order.Id);
+            // GetOrderByIdAsync would return the copy this request loaded before it got the lock.
+            var freshOrder = await _orderService.GetOrderByGuidAsync(order.OrderGuid);
             if (freshOrder is null)
             {
                 lockedResult = ProblemResult(StatusCodes.Status409Conflict, "Conflict", "Matching order is not yet ready; retry later.", "order_not_ready");
@@ -216,7 +219,35 @@ public class PaymosWebhookController : Controller
                 return;
             }
 
-            var snapshot = await BuildOrderSnapshotAsync(freshOrder, storedInvoiceId, orderStoreSettings);
+            var hasActiveEnv = TryGetActiveEnvironmentIsTest(orderStoreSettings.ApiKey, out var activeIsTest);
+            var storedIsTest = await _genericAttributeService.GetAttributeAsync<bool?>(freshOrder, PaymosDefaults.OrderIsTestAttribute);
+            var webhookIsTest = ExtractWebhookIsTest(webhookEvent.Data);
+
+            string? envMismatchReason = null;
+            if (!hasActiveEnv)
+            {
+                envMismatchReason = $"store #{freshOrder.StoreId} Paymos API key is missing or does not have an explicit pk_test_/pk_live_ prefix";
+            }
+            else if (storedIsTest.HasValue && storedIsTest.Value != activeIsTest)
+            {
+                envMismatchReason = $"active store environment (is_test={activeIsTest}) does not match order environment (is_test={storedIsTest.Value})";
+            }
+            else if (!webhookIsTest.HasValue || webhookIsTest.Value != activeIsTest)
+            {
+                envMismatchReason = $"webhook environment (is_test={webhookIsTest?.ToString() ?? "<missing>"}) does not match active store environment (is_test={activeIsTest})";
+            }
+
+            if (envMismatchReason is not null)
+            {
+                var reviewNote = $"Paymos webhook {webhookEvent.EventType} blocked due to environment mismatch ({envMismatchReason}). Manual review required.";
+                await _logger.WarningAsync($"Paymos webhook {webhookEvent.EventId} blocked for order #{freshOrder.Id}: {envMismatchReason}.");
+                await InsertOrderNoteIfMissingAsync(freshOrder.Id, reviewNote);
+                await CommitProcessedEventIdAsync(freshOrder, processedRaw, webhookEvent.EventId);
+                lockedResult = Ok(new { received = true, action = PaymosOrderTransitionAction.FlagManualReview.ToString() });
+                return;
+            }
+
+            var snapshot = await BuildOrderSnapshotAsync(freshOrder, storedInvoiceId, orderStoreSettings, activeIsTest);
             var transition = PaymosOrderStateMapper.Evaluate(webhookEvent, snapshot);
 
             // C1: Perform live Merchant API reverse verification before any terminal/mutating action.
@@ -247,6 +278,16 @@ public class PaymosWebhookController : Controller
                             freshOrder.OrderGuid,
                             cancellationToken);
                     }
+                    catch (PaymosApiException ex) when (IsNonTransientClientError(ex))
+                    {
+                        var reviewNote = $"Paymos reverse verification failed permanently (HTTP {ex.StatusCode}) for {webhookEvent.EventType}. Manual review required.";
+                        await _logger.WarningAsync(
+                            $"Paymos reverse verification failed with non-transient HTTP {ex.StatusCode} for order #{freshOrder.Id} event {webhookEvent.EventId}: {ex.Message}");
+                        await InsertOrderNoteIfMissingAsync(freshOrder.Id, reviewNote);
+                        await CommitProcessedEventIdAsync(freshOrder, processedRaw, webhookEvent.EventId);
+                        lockedResult = Ok(new { received = true, action = PaymosOrderTransitionAction.FlagManualReview.ToString() });
+                        return;
+                    }
                     catch (Exception ex) when (ex is PaymosException or HttpRequestException or OperationCanceledException)
                     {
                         await _logger.ErrorAsync($"Paymos reverse verification temporarily failed for order #{freshOrder.Id} event {webhookEvent.EventId}: {ex.Message}", ex);
@@ -269,14 +310,7 @@ public class PaymosWebhookController : Controller
             // H1: Persist processed event_id ONLY AFTER transition & order note succeed.
             if (transition.Action != PaymosOrderTransitionAction.RejectMismatch)
             {
-                var updatedProcessed = PaymosOrderHelpers.AppendBoundedToken(
-                    processedRaw,
-                    webhookEvent.EventId,
-                    PaymosConstants.MaxProcessedEventIds);
-                await _genericAttributeService.SaveAttributeAsync(
-                    freshOrder,
-                    PaymosDefaults.OrderProcessedEventIdsAttribute,
-                    updatedProcessed);
+                await CommitProcessedEventIdAsync(freshOrder, processedRaw, webhookEvent.EventId);
             }
 
             lockedResult = Ok(new { received = true, action = transition.Action.ToString() });
@@ -288,7 +322,9 @@ public class PaymosWebhookController : Controller
             return ProblemResult(StatusCodes.Status409Conflict, "Conflict", "Order is currently being processed; retry later.", "order_busy");
         }
 
-        return lockedResult ?? Ok(new { received = true });
+        // The nopCommerce locker swallows OperationCanceledException: no result means the event was not processed to the end.
+        return lockedResult
+            ?? ProblemResult(StatusCodes.Status503ServiceUnavailable, "Service Unavailable", "Webhook processing was interrupted; retry later.", "processing_interrupted");
     }
 
     private IActionResult ProblemResult(int statusCode, string title, string detail, string code)
@@ -377,7 +413,8 @@ public class PaymosWebhookController : Controller
     private async Task<PaymosOrderSnapshot> BuildOrderSnapshotAsync(
         Order order,
         string storedInvoiceId,
-        PaymosPaymentSettings storeSettings)
+        PaymosPaymentSettings storeSettings,
+        bool expectedIsTest)
     {
         var storedExternalOrderId = await _genericAttributeService.GetAttributeAsync<string>(order, PaymosDefaults.OrderExternalOrderIdAttribute);
         if (string.IsNullOrWhiteSpace(storedExternalOrderId))
@@ -393,21 +430,12 @@ public class PaymosWebhookController : Controller
             storedCurrency = primaryCurrency.CurrencyCode.Trim().ToUpperInvariant();
         }
 
+        // D8-01: Always verify against live order.OrderTotal; never overwrite from stale OrderInvoiceAmountAttribute.
         var expectedAmount = PaymosValidation.RoundCurrencyAmount(order.OrderTotal, storedCurrency);
-        var storedAmountStr = await _genericAttributeService.GetAttributeAsync<string>(order, PaymosDefaults.OrderInvoiceAmountAttribute);
-        if (!string.IsNullOrWhiteSpace(storedAmountStr)
-            && decimal.TryParse(storedAmountStr, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsedAmount)
-            && parsedAmount > 0m)
-        {
-            expectedAmount = parsedAmount;
-        }
 
         var storedProjectId = await _genericAttributeService.GetAttributeAsync<string>(order, PaymosDefaults.OrderProjectIdAttribute);
         if (string.IsNullOrWhiteSpace(storedProjectId))
             storedProjectId = storeSettings.ProjectId?.Trim() ?? string.Empty;
-
-        var storedIsTest = await _genericAttributeService.GetAttributeAsync<bool?>(order, PaymosDefaults.OrderIsTestAttribute);
-        var expectedIsTest = storedIsTest ?? PaymosValidation.IsTestApiKey(storeSettings.ApiKey);
 
         var historyRaw = await _genericAttributeService.GetAttributeAsync<string>(order, PaymosDefaults.OrderInvoiceHistoryAttribute);
         var historySet = PaymosOrderHelpers.ParseBoundedTokenList(historyRaw);
@@ -506,6 +534,68 @@ public class PaymosWebhookController : Controller
             CreatedOnUtc = DateTime.UtcNow,
         });
     }
+
+    private async Task InsertOrderNoteIfMissingAsync(int orderId, string note)
+    {
+        var existingNotes = await _orderService.GetOrderNotesByOrderIdAsync(orderId);
+        if (existingNotes.Any(n => string.Equals(n.Note, note, StringComparison.Ordinal)))
+            return;
+
+        await InsertOrderNoteAsync(orderId, note);
+    }
+
+    private async Task CommitProcessedEventIdAsync(Order order, string? processedRaw, string eventId)
+    {
+        var updatedProcessed = PaymosOrderHelpers.AppendBoundedToken(
+            processedRaw,
+            eventId,
+            PaymosConstants.MaxProcessedEventIds);
+        await _genericAttributeService.SaveAttributeAsync(
+            order,
+            PaymosDefaults.OrderProcessedEventIdsAttribute,
+            updatedProcessed);
+    }
+
+    private static bool TryGetActiveEnvironmentIsTest(string? apiKey, out bool isTest)
+    {
+        isTest = false;
+        if (string.IsNullOrWhiteSpace(apiKey) || PaymosValidation.ContainsNullOrControl(apiKey))
+            return false;
+
+        var trimmed = apiKey.Trim();
+        if (trimmed.StartsWith("pk_test_", StringComparison.Ordinal))
+        {
+            isTest = true;
+            return true;
+        }
+
+        if (trimmed.StartsWith("pk_live_", StringComparison.Ordinal))
+        {
+            isTest = false;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool? ExtractWebhookIsTest(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
+            return null;
+
+        if (!data.TryGetProperty("is_test", out var prop))
+            return null;
+
+        return prop.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        };
+    }
+
+    private static bool IsNonTransientClientError(PaymosApiException ex) =>
+        ex.StatusCode is >= 400 and < 500 and not (408 or 429);
 
     private static PaymosNopPaymentStatus MapPaymentStatus(PaymentStatus status) => status switch
     {

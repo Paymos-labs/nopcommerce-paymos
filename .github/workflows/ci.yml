@@ -54,6 +54,9 @@ jobs:
           git clone --depth 1 --branch "${{ steps.nop_tag.outputs.tag }}" \
             https://github.com/nopSolutions/nopCommerce.git /tmp/nopCommerce
 
+      - name: Checkout, webhook and refund tests on nopCommerce services
+        run: bash scripts/test-nopcommerce.sh /tmp/nopCommerce
+
       - name: Build plugin against nopCommerce 4.80 & package Marketplace ZIP
         run: |
           chmod +x scripts/package-marketplace.sh
