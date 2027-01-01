@@ -4,6 +4,10 @@ All notable changes to the Paymos Payment Plugin for nopCommerce are documented 
 
 ## [Unreleased]
 
+## [1.0.3] - 2027-01-01
+
+- fix(plugins): enforce fail-closed auth, refund/lock guards, and invoice ownership across 23 plugins
+
 ## [1.0.2] - 2026-12-30
 
 - fix(plugins,sdks): harden webhook env parity, retry storms, SSRF, redirects & release scripts (Waves 3-10)

@@ -278,11 +278,26 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
         if (!IsConfigured(settings))
             return new RefundPaymentResult { Errors = ["Paymos credentials are not configured for this store."] };
 
+        var expectedIsTest = PaymosValidation.IsTestApiKey(settings.ApiKey);
+        var expectedProjectId = settings.ProjectId?.Trim() ?? string.Empty;
+
         RefundPaymentResult? result = null;
         var lockKey = PaymosDefaults.OrderLockPrefix + order.Id;
         var acquired = await _locker.PerformActionWithLockAsync(lockKey, OrderLockExpiration, async () =>
         {
             var freshOrder = await _orderService.GetOrderByGuidAsync(order.OrderGuid) ?? order;
+
+            // Defense-in-depth: refuse partial, negative, or mismatched refund amounts even if IsPartialRefund is false.
+            if (refundPaymentRequest.AmountToRefund < 0m
+                || (refundPaymentRequest.AmountToRefund > 0m && refundPaymentRequest.AmountToRefund != freshOrder.OrderTotal))
+            {
+                result = new RefundPaymentResult
+                {
+                    Errors = [$"Paymos supports server-calculated full invoice refunds only; requested amount ({refundPaymentRequest.AmountToRefund}) does not match order total ({freshOrder.OrderTotal})."],
+                };
+                return;
+            }
+
             var invoiceId = await _genericAttributeService.GetAttributeAsync<string>(freshOrder, PaymosDefaults.OrderInvoiceIdAttribute);
             if (string.IsNullOrWhiteSpace(invoiceId))
                 invoiceId = !string.IsNullOrWhiteSpace(freshOrder.AuthorizationTransactionId)
@@ -292,6 +307,36 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
             if (string.IsNullOrWhiteSpace(invoiceId))
             {
                 result = new RefundPaymentResult { Errors = ["Cannot refund order: original Paymos invoice ID was not recorded."] };
+                return;
+            }
+
+            var trimmedInvoiceId = invoiceId.Trim();
+
+            // Fail closed on stored environment or project mismatch before making any API calls.
+            // Nullable bool? preserves compatibility with legacy orders that predate OrderIsTestAttribute.
+            var storedIsTest = await _genericAttributeService.GetAttributeAsync<bool?>(freshOrder, PaymosDefaults.OrderIsTestAttribute);
+            if (storedIsTest.HasValue && storedIsTest.Value != expectedIsTest)
+            {
+                await _logger.WarningAsync(
+                    $"Paymos refund blocked for order #{freshOrder.Id}: stored environment (is_test={storedIsTest.Value}) does not match active store environment (is_test={expectedIsTest}).");
+                result = new RefundPaymentResult
+                {
+                    Errors = [$"Cannot refund order: stored Paymos environment (is_test={storedIsTest.Value}) does not match active store environment (is_test={expectedIsTest})."],
+                };
+                return;
+            }
+
+            var storedProjectId = await _genericAttributeService.GetAttributeAsync<string>(freshOrder, PaymosDefaults.OrderProjectIdAttribute);
+            if (!string.IsNullOrWhiteSpace(storedProjectId)
+                && !string.IsNullOrWhiteSpace(expectedProjectId)
+                && !string.Equals(storedProjectId.Trim(), expectedProjectId, StringComparison.Ordinal))
+            {
+                await _logger.WarningAsync(
+                    $"Paymos refund blocked for order #{freshOrder.Id}: stored project ID '{storedProjectId.Trim()}' does not match active store project ID '{expectedProjectId}'.");
+                result = new RefundPaymentResult
+                {
+                    Errors = [$"Cannot refund order: stored Paymos project ID '{storedProjectId.Trim()}' does not match active store project ID '{expectedProjectId}'."],
+                };
                 return;
             }
 
@@ -306,6 +351,22 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
                 if (!string.IsNullOrWhiteSpace(existingWithdrawalId))
                 {
                     var existingRefund = await client.GetRefundAsync(existingWithdrawalId.Trim());
+                    if (existingRefund.IsTest != expectedIsTest
+                        || !string.Equals(existingRefund.InvoiceId?.Trim(), trimmedInvoiceId, StringComparison.Ordinal)
+                        || (!string.IsNullOrWhiteSpace(existingRefund.ProjectId)
+                            && !string.IsNullOrWhiteSpace(expectedProjectId)
+                            && !string.Equals(existingRefund.ProjectId.Trim(), expectedProjectId, StringComparison.Ordinal)))
+                    {
+                        await _logger.ErrorAsync(
+                            $"Paymos existing refund parity check failed for order #{freshOrder.Id} (withdrawal {existingRefund.WithdrawalId}, invoice {existingRefund.InvoiceId}, project {existingRefund.ProjectId}, is_test={existingRefund.IsTest}).");
+                        result = new RefundPaymentResult
+                        {
+                            NewPaymentStatus = freshOrder.PaymentStatus,
+                            Errors = [$"Paymos existing refund {existingRefund.WithdrawalId} failed environment, project, or invoice parity verification."],
+                        };
+                        return;
+                    }
+
                     var existingStatus = existingRefund.Status.Trim().ToLowerInvariant();
 
                     if (existingStatus == "completed" && existingRefund.IsFinal)
@@ -332,9 +393,76 @@ public class PaymosPaymentProcessor : BasePlugin, IPaymentMethod
                     }
                 }
 
+                // Fetch live invoice state before initiating a full refund to verify environment, project, and status.
+                var liveInvoice = await client.GetInvoiceAsync(trimmedInvoiceId);
+                if (!string.Equals(liveInvoice.InvoiceId?.Trim(), trimmedInvoiceId, StringComparison.Ordinal))
+                {
+                    result = new RefundPaymentResult
+                    {
+                        Errors = [$"Cannot refund order: Paymos returned invoice '{liveInvoice.InvoiceId}' instead of expected '{trimmedInvoiceId}'."],
+                    };
+                    return;
+                }
+
+                if (liveInvoice.IsTest != expectedIsTest)
+                {
+                    result = new RefundPaymentResult
+                    {
+                        Errors = [$"Cannot refund order: live Paymos invoice {trimmedInvoiceId} environment (is_test={liveInvoice.IsTest}) does not match active store environment (is_test={expectedIsTest})."],
+                    };
+                    return;
+                }
+
+                if (!string.IsNullOrWhiteSpace(expectedProjectId)
+                    && (string.IsNullOrWhiteSpace(liveInvoice.ProjectId)
+                        || !string.Equals(liveInvoice.ProjectId.Trim(), expectedProjectId, StringComparison.Ordinal)))
+                {
+                    result = new RefundPaymentResult
+                    {
+                        Errors = [$"Cannot refund order: live Paymos invoice {trimmedInvoiceId} project ID '{liveInvoice.ProjectId?.Trim() ?? string.Empty}' does not match active store project ID '{expectedProjectId}'."],
+                    };
+                    return;
+                }
+
+                var liveStatus = (liveInvoice.Status ?? string.Empty).Trim().ToLowerInvariant();
+                if (liveStatus == "paid_over")
+                {
+                    result = new RefundPaymentResult
+                    {
+                        Errors = [$"Cannot execute a full refund on overpaid Paymos invoice {trimmedInvoiceId} (status: paid_over); use overpayment refund or reconcile manually."],
+                    };
+                    return;
+                }
+
+                if (liveStatus != "paid")
+                {
+                    result = new RefundPaymentResult
+                    {
+                        Errors = [$"Cannot execute a full refund on Paymos invoice {trimmedInvoiceId} in status '{liveInvoice.Status}'; only 'paid' invoices can be full-refunded."],
+                    };
+                    return;
+                }
+
                 // Timeout retries reuse the exact same refundAttempt key; post-failure retries advance refundAttempt.
                 var refundExternalOrderId = PaymosOrderHelpers.BuildRefundExternalOrderId(freshOrder.OrderGuid, refundAttempt);
-                var refund = await client.CreateRefundAsync(invoiceId.Trim(), PaymosRefundMode.Full, refundExternalOrderId);
+                var refund = await client.CreateRefundAsync(trimmedInvoiceId, PaymosRefundMode.Full, refundExternalOrderId);
+
+                if (refund.IsTest != expectedIsTest
+                    || !string.Equals(refund.InvoiceId?.Trim(), trimmedInvoiceId, StringComparison.Ordinal)
+                    || (!string.IsNullOrWhiteSpace(refund.ProjectId)
+                        && !string.IsNullOrWhiteSpace(expectedProjectId)
+                        && !string.Equals(refund.ProjectId.Trim(), expectedProjectId, StringComparison.Ordinal)))
+                {
+                    await _logger.ErrorAsync(
+                        $"Paymos refund response parity check failed for order #{freshOrder.Id} (withdrawal {refund.WithdrawalId}, invoice {refund.InvoiceId}, project {refund.ProjectId}, is_test={refund.IsTest}).");
+                    result = new RefundPaymentResult
+                    {
+                        NewPaymentStatus = freshOrder.PaymentStatus,
+                        Errors = [$"Paymos refund response for withdrawal {refund.WithdrawalId} failed environment, project, or invoice parity verification; order status was not modified."],
+                    };
+                    return;
+                }
+
                 var refundStatus = refund.Status.Trim().ToLowerInvariant();
 
                 await _genericAttributeService.SaveAttributeAsync(freshOrder, PaymosDefaults.OrderRefundWithdrawalIdAttribute, refund.WithdrawalId);
